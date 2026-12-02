@@ -18,14 +18,16 @@ namespace {
 
 using detail::aligned;
 using detail::allocate;
+using detail::apply_kernel;
 using detail::checked_count;
+using detail::for_each_block;
 using detail::map_kernel;
 using detail::release;
 using detail::sum_map_kernel;
 using detail::update_kernel;
 using detail::zip_kernel;
 
-constexpr std::size_t kTile = 32;
+using detail::kTile;
 
 template <Scalar T>
 void check_same_shape(const char* who, const Matrix<T>& a, const Matrix<T>& b) {
@@ -62,7 +64,7 @@ Matrix<T>::Matrix(std::size_t rows, std::size_t cols)
 template <Scalar T>
 Matrix<T>::Matrix(std::size_t rows, std::size_t cols, T value)
     : data_(allocate<T>(checked_count<T>(rows, cols))), rows_(rows), cols_(cols) {
-    std::fill(data_, data_ + size(), value);
+    detail::fill_kernel(aligned(data_), size(), value);
 }
 
 template <Scalar T>
@@ -174,14 +176,12 @@ const T& Matrix<T>::at(std::size_t i, std::size_t j) const {
 
 template <Scalar T>
 void Matrix<T>::fill(T value) noexcept {
-    if (size() != 0) std::fill(aligned(data_), aligned(data_) + size(), value);
+    detail::fill_kernel(aligned(data_), size(), value);
 }
 
 template <Scalar T>
 void Matrix<T>::scale(T alpha) noexcept {
-    T* YATRICES_RESTRICT p = aligned(data_);
-    const std::size_t n = size();
-    for (std::size_t k = 0; k < n; ++k) p[k] *= alpha;
+    apply_kernel(aligned(data_), size(), [alpha](T p) { return p * alpha; });
 }
 
 template <Scalar T>
@@ -201,7 +201,7 @@ Matrix<T>& Matrix<T>::operator-=(const Matrix& other) {
     check_same_shape("Matrix::operator-=", *this, other);
     if (empty()) return *this;
     if (this == &other) {
-        for (std::size_t k = 0; k < size(); ++k) data_[k] -= data_[k];
+        apply_kernel(aligned(data_), size(), [](T p) { return p - p; });
         return *this;
     }
     update_kernel(aligned(data_), aligned(other.data_), size(), [](T p, T q) { return p - q; });
@@ -216,9 +216,7 @@ Matrix<T>& Matrix<T>::operator*=(T alpha) noexcept {
 
 template <Scalar T>
 Matrix<T>& Matrix<T>::operator/=(T alpha) noexcept {
-    T* YATRICES_RESTRICT p = aligned(data_);
-    const std::size_t n = size();
-    for (std::size_t k = 0; k < n; ++k) p[k] /= alpha;
+    apply_kernel(aligned(data_), size(), [alpha](T p) { return p / alpha; });
     return *this;
 }
 
@@ -229,15 +227,18 @@ Matrix<T> Matrix<T>::transposed() const {
     T* YATRICES_RESTRICT o = out.data_;
     const std::size_t m = rows_;
     const std::size_t n = cols_;
-    for (std::size_t ii = 0; ii < m; ii += kTile) {
-        const std::size_t i_end = std::min(ii + kTile, m);
-        for (std::size_t jj = 0; jj < n; jj += kTile) {
-            const std::size_t j_end = std::min(jj + kTile, n);
-            for (std::size_t j = jj; j < j_end; ++j) {
-                for (std::size_t i = ii; i < i_end; ++i) o[j * m + i] = a[i * n + j];
+    const std::size_t row_tiles = (m + kTile - 1) / kTile;
+    for_each_block(row_tiles, size(), [=](std::size_t t_lo, std::size_t t_hi) {
+        for (std::size_t ii = t_lo * kTile; ii < std::min(t_hi * kTile, m); ii += kTile) {
+            const std::size_t i_end = std::min(ii + kTile, m);
+            for (std::size_t jj = 0; jj < n; jj += kTile) {
+                const std::size_t j_end = std::min(jj + kTile, n);
+                for (std::size_t j = jj; j < j_end; ++j) {
+                    for (std::size_t i = ii; i < i_end; ++i) o[j * m + i] = a[i * n + j];
+                }
             }
         }
-    }
+    });
     return out;
 }
 
@@ -246,17 +247,20 @@ void Matrix<T>::transpose_in_place() {
     if (!is_square()) throw NotSquareError("Matrix::transpose_in_place", rows_, cols_);
     const std::size_t n = rows_;
     T* a = data_;
-    for (std::size_t ii = 0; ii < n; ii += kTile) {
-        const std::size_t i_end = std::min(ii + kTile, n);
-        for (std::size_t jj = ii; jj < n; jj += kTile) {
-            const std::size_t j_end = std::min(jj + kTile, n);
-            for (std::size_t i = ii; i < i_end; ++i) {
-                for (std::size_t j = (ii == jj ? i + 1 : jj); j < j_end; ++j) {
-                    std::swap(a[i * n + j], a[j * n + i]);
+    const std::size_t tiles = (n + kTile - 1) / kTile;
+    for_each_block(tiles, size(), [=](std::size_t t_lo, std::size_t t_hi) {
+        for (std::size_t ii = t_lo * kTile; ii < std::min(t_hi * kTile, n); ii += kTile) {
+            const std::size_t i_end = std::min(ii + kTile, n);
+            for (std::size_t jj = ii; jj < n; jj += kTile) {
+                const std::size_t j_end = std::min(jj + kTile, n);
+                for (std::size_t i = ii; i < i_end; ++i) {
+                    for (std::size_t j = (ii == jj ? i + 1 : jj); j < j_end; ++j) {
+                        std::swap(a[i * n + j], a[j * n + i]);
+                    }
                 }
             }
         }
-    }
+    });
 }
 
 template <Scalar T>
@@ -290,8 +294,7 @@ void Matrix<T>::swap_rows(std::size_t i, std::size_t j) noexcept {
 
 template <Scalar T>
 void Matrix<T>::scale_row(std::size_t i, T alpha) noexcept {
-    T* YATRICES_RESTRICT r = row_data(i);
-    for (std::size_t j = 0; j < cols_; ++j) r[j] *= alpha;
+    apply_kernel(row_data(i), cols_, [alpha](T p) { return p * alpha; });
 }
 
 template <Scalar T>
@@ -330,38 +333,34 @@ T Matrix<T>::max() const {
 template <Scalar T>
 T Matrix<T>::max_abs() const {
     if (size() == 0) throw EmptyMatrixError("Matrix::max_abs");
-    T best{0};
-    for (std::size_t k = 0; k < size(); ++k) {
-        const T a = std::fabs(data_[k]);
-        if (std::isnan(a)) return a;
-        if (a > best) best = a;
-    }
-    return best;
+    return detail::max_abs_kernel(aligned(data_), size());
 }
 
 template <Scalar T>
 bool Matrix<T>::all_finite() const noexcept {
-    for (std::size_t k = 0; k < size(); ++k) {
-        if (!std::isfinite(data_[k])) return false;
-    }
-    return true;
+    return detail::count_not_finite(aligned(data_), size()) == 0;
 }
 
 template <Scalar T>
 Vec<T> Matrix<T>::sum_rows() const {
     Vec<T> out(rows_, uninitialised);
-    for (std::size_t i = 0; i < rows_; ++i) {
-        out[i] = sum_map_kernel(row_data(i), cols_, [](T v) { return v; });
-    }
+    for_each_block(rows_, size(), [&](std::size_t lo, std::size_t hi) {
+        for (std::size_t i = lo; i < hi; ++i) {
+            out[i] = sum_map_kernel(row_data(i), cols_, [](T v) { return v; });
+        }
+    });
     return out;
 }
 
 template <Scalar T>
 Vec<T> Matrix<T>::sum_cols() const {
     Vec<T> out(cols_);
-    for (std::size_t i = 0; i < rows_; ++i) {
-        update_kernel(out.data(), row_data(i), cols_, [](T p, T q) { return p + q; });
-    }
+    for_each_block(cols_, size(), [&](std::size_t lo, std::size_t hi) {
+        for (std::size_t i = 0; i < rows_; ++i) {
+            update_kernel(out.data() + lo, row_data(i) + lo, hi - lo,
+                          [](T p, T q) { return p + q; });
+        }
+    });
     return out;
 }
 
@@ -449,17 +448,21 @@ Matrix<T> hadamard(const Matrix<T>& A, const Matrix<T>& B) {
 template <Scalar T>
 void add_to_rows(Matrix<T>& A, const Vec<T>& v) {
     if (v.size() != A.cols()) throw SizeMismatchError("add_to_rows", A.cols(), v.size());
-    for (std::size_t i = 0; i < A.rows(); ++i) {
-        update_kernel(A.row_data(i), v.data(), A.cols(), [](T p, T q) { return p + q; });
-    }
+    for_each_block(A.rows(), A.size(), [&](std::size_t lo, std::size_t hi) {
+        for (std::size_t i = lo; i < hi; ++i) {
+            update_kernel(A.row_data(i), v.data(), A.cols(), [](T p, T q) { return p + q; });
+        }
+    });
 }
 
 template <Scalar T>
 void subtract_from_rows(Matrix<T>& A, const Vec<T>& v) {
     if (v.size() != A.cols()) throw SizeMismatchError("subtract_from_rows", A.cols(), v.size());
-    for (std::size_t i = 0; i < A.rows(); ++i) {
-        update_kernel(A.row_data(i), v.data(), A.cols(), [](T p, T q) { return p - q; });
-    }
+    for_each_block(A.rows(), A.size(), [&](std::size_t lo, std::size_t hi) {
+        for (std::size_t i = lo; i < hi; ++i) {
+            update_kernel(A.row_data(i), v.data(), A.cols(), [](T p, T q) { return p - q; });
+        }
+    });
 }
 
 template <Scalar T>

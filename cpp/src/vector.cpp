@@ -19,6 +19,7 @@ namespace {
 
 using detail::aligned;
 using detail::allocate;
+using detail::apply_kernel;
 using detail::map_kernel;
 using detail::release;
 using detail::sum_map_kernel;
@@ -42,7 +43,7 @@ Vec<T>::Vec(std::size_t n) : data_(allocate<T>(n)), size_(n) {
 
 template <Scalar T>
 Vec<T>::Vec(std::size_t n, T value) : data_(allocate<T>(n)), size_(n) {
-    std::fill(data_, data_ + n, value);
+    detail::fill_kernel(aligned(data_), n, value);
 }
 
 template <Scalar T>
@@ -111,13 +112,12 @@ const T& Vec<T>::at(std::size_t i) const {
 
 template <Scalar T>
 void Vec<T>::fill(T value) noexcept {
-    if (size_ != 0) std::fill(aligned(data_), aligned(data_) + size_, value);
+    detail::fill_kernel(aligned(data_), size_, value);
 }
 
 template <Scalar T>
 void Vec<T>::scale(T alpha) noexcept {
-    T* YATRICES_RESTRICT p = aligned(data_);
-    for (std::size_t i = 0; i < size_; ++i) p[i] *= alpha;
+    apply_kernel(aligned(data_), size_, [alpha](T p) { return p * alpha; });
 }
 
 template <Scalar T>
@@ -125,7 +125,7 @@ void Vec<T>::axpy(T alpha, const Vec& x) {
     if (size_ != x.size_) throw_size_mismatch("Vec::axpy", size_, x.size_);
     if (size_ == 0) return;
     if (this == &x) {
-        for (std::size_t i = 0; i < size_; ++i) data_[i] += alpha * data_[i];
+        apply_kernel(aligned(data_), size_, [alpha](T p) { return p + alpha * p; });
         return;
     }
     detail::axpy_kernel(aligned(data_), aligned(x.data_), alpha, size_);
@@ -143,7 +143,7 @@ Vec<T>& Vec<T>::operator+=(const Vec& other) {
     if (size_ != other.size_) throw_size_mismatch("Vec::operator+=", size_, other.size_);
     if (size_ == 0) return *this;
     if (this == &other) {
-        for (std::size_t i = 0; i < size_; ++i) data_[i] += data_[i];
+        apply_kernel(aligned(data_), size_, [](T p) { return p + p; });
         return *this;
     }
     update_kernel(aligned(data_), aligned(other.data_), size_, [](T p, T q) { return p + q; });
@@ -155,7 +155,7 @@ Vec<T>& Vec<T>::operator-=(const Vec& other) {
     if (size_ != other.size_) throw_size_mismatch("Vec::operator-=", size_, other.size_);
     if (size_ == 0) return *this;
     if (this == &other) {
-        for (std::size_t i = 0; i < size_; ++i) data_[i] -= data_[i];
+        apply_kernel(aligned(data_), size_, [](T p) { return p - p; });
         return *this;
     }
     update_kernel(aligned(data_), aligned(other.data_), size_, [](T p, T q) { return p - q; });
@@ -170,8 +170,7 @@ Vec<T>& Vec<T>::operator*=(T alpha) noexcept {
 
 template <Scalar T>
 Vec<T>& Vec<T>::operator/=(T alpha) noexcept {
-    T* YATRICES_RESTRICT p = aligned(data_);
-    for (std::size_t i = 0; i < size_; ++i) p[i] /= alpha;
+    apply_kernel(aligned(data_), size_, [alpha](T p) { return p / alpha; });
     return *this;
 }
 
@@ -183,13 +182,7 @@ T Vec<T>::norm1() const noexcept {
 
 template <Scalar T>
 T Vec<T>::norm_inf() const noexcept {
-    T best{0};
-    for (std::size_t i = 0; i < size_; ++i) {
-        const T a = std::fabs(data_[i]);
-        if (std::isnan(a)) return a;
-        if (a > best) best = a;
-    }
-    return best;
+    return detail::max_abs_kernel(aligned(data_), size_);
 }
 
 template <Scalar T>
@@ -201,11 +194,10 @@ T Vec<T>::norm2() const noexcept {
 
     const T m = norm_inf();
     if (m == T{0} || !std::isfinite(m)) return m;
-    T total{0};
-    for (std::size_t i = 0; i < size_; ++i) {
-        const T r = data_[i] / m;
-        total += r * r;
-    }
+    const T total = sum_map_kernel(aligned(data_), size_, [m](T v) {
+        const T r = v / m;
+        return r * r;
+    });
     return m * std::sqrt(total);
 }
 
@@ -341,10 +333,7 @@ bool allclose(const Vec<T>& x, const Vec<T>& y, non_deduced_t<T> rtol,
 
 template <Scalar T>
 bool Vec<T>::all_finite() const noexcept {
-    for (std::size_t i = 0; i < size_; ++i) {
-        if (!std::isfinite(data_[i])) return false;
-    }
-    return true;
+    return detail::count_not_finite(aligned(data_), size_) == 0;
 }
 
 template <Scalar T>
@@ -387,8 +376,11 @@ Vec<T> Vec<T>::linspace(T a, T b, std::size_t n) {
         return out;
     }
     const T step = (b - a) / static_cast<T>(n - 1);
-    for (std::size_t i = 0; i + 1 < n; ++i) out.data_[i] = a + static_cast<T>(i) * step;
-    out.data_[n - 1] = b;
+    T* o = aligned(out.data_);
+    detail::for_each_index(n - 1, [o, a, step](std::size_t i) {
+        o[i] = a + static_cast<T>(i) * step;
+    });
+    o[n - 1] = b;
     return out;
 }
 
@@ -416,9 +408,7 @@ std::size_t Vec<T>::argmax() const {
 
 template <Scalar T>
 T Vec<T>::prod() const noexcept {
-    T p{1};
-    for (std::size_t i = 0; i < size_; ++i) p *= data_[i];
-    return p;
+    return detail::prod_kernel(aligned(data_), size_);
 }
 
 template <Scalar T>
@@ -451,17 +441,13 @@ Vec<T> Vec<T>::normalised() const {
 
 template <Scalar T>
 std::size_t Vec<T>::count_nonzero(T tol) const noexcept {
-    std::size_t c = 0;
-    for (std::size_t i = 0; i < size_; ++i) c += (std::fabs(data_[i]) > tol) ? 1 : 0;
-    return c;
+    const T* p = aligned(data_);
+    return detail::count_kernel(size_, [p, tol](std::size_t i) { return std::fabs(p[i]) > tol; });
 }
 
 template <Scalar T>
 bool Vec<T>::has_nan() const noexcept {
-    for (std::size_t i = 0; i < size_; ++i) {
-        if (std::isnan(data_[i])) return true;
-    }
-    return false;
+    return detail::count_nan(aligned(data_), size_) != 0;
 }
 
 template <Scalar T>
@@ -506,13 +492,7 @@ T distance1(const Vec<T>& x, const Vec<T>& y) {
 template <Scalar T>
 T distance_inf(const Vec<T>& x, const Vec<T>& y) {
     if (x.size() != y.size()) throw_size_mismatch("distance_inf", x.size(), y.size());
-    T best{0};
-    for (std::size_t i = 0; i < x.size(); ++i) {
-        const T d = std::fabs(x[i] - y[i]);
-        if (std::isnan(d)) return d;
-        if (d > best) best = d;
-    }
-    return best;
+    return detail::max_abs_diff_kernel(aligned(x.data()), aligned(y.data()), x.size());
 }
 
 template <Scalar T>

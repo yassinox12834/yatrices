@@ -30,14 +30,57 @@ On Windows with MSYS2, make sure CMake is using `C:/msys64/ucrt64/bin/g++.exe`. 
 cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
 ```
 
-Useful options, all `ON` or `OFF`:
+Useful options:
 
-| Option | Default | Builds |
+| Option | Default | What it does |
 |---|---|---|
-| `YATRICES_BUILD_TESTS` | `ON` | the C++ tests |
-| `YATRICES_BUILD_EXAMPLES` | `ON` | the example programs |
-| `YATRICES_BUILD_PYTHON` | `OFF` | the Python module (pip turns this on for you) |
-| `YATRICES_BUILD_CAPI` | `OFF` | the plain C interface |
+| `YATRICES_BUILD_TESTS` | `ON` | builds the C++ tests |
+| `YATRICES_BUILD_EXAMPLES` | `ON` | builds the example programs |
+| `YATRICES_BUILD_PYTHON` | `ON` | builds the Python module with pybind11; skipped with a warning if Python or pybind11 isn't found |
+| `YATRICES_BUILD_CAPI` | `OFF` | builds the plain C interface (`yatrices_c`), for C, `ctypes` and other languages |
+| `YATRICES_SPEED` | empty | the speed method (see below); empty means the one selected in `src/internal.hpp` |
+
+pybind11 is the default route into Python. To build the module with plain CMake, give CMake pybind11's location:
+
+```bash
+python -m pip install pybind11
+cmake -S . -B build -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
+```
+
+To build the C interface as well, add `-DYATRICES_BUILD_CAPI=ON`; for a C++-only build without the warning, add `-DYATRICES_BUILD_PYTHON=OFF`.
+
+## Choosing a speed method
+
+Every loop of `Vec` and `Matrix` (sums, dot products, `+`, `*`, norms, transposes, row sums, ...) goes through the kernels in [`src/internal.hpp`](src/internal.hpp), and those kernels can walk through memory in five different ways. You must keep exactly one selected; the build stops with a clear message otherwise.
+
+| # | Method | How it works | Pick it when |
+|---|---|---|---|
+| 1 | `SCALAR` | one plain loop, one running total | you're debugging or reading the code; it's the reference |
+| 2 | `UNROLL` | the loop body written 4 times per turn, 4 running totals | an older or simpler CPU, or a compiler that vectorises badly |
+| 3 | `ACCUMULATORS` | 128 bytes of running totals that the compiler maps onto SIMD registers | most cases; this is the default, and the 0.0.5 behaviour |
+| 4 | `OMP_SIMD` | `#pragma omp simd` tells the compiler to vectorise each loop | GCC or Clang, mid-sized arrays that fit in the cache |
+| 5 | `THREADS` | arrays of 65,536 elements or more are split between the CPU cores; each core runs method 3 | big vectors and matrices on a machine with several cores |
+
+There are two ways to choose. Either edit the line at the very top of `src/internal.hpp`:
+
+```cpp
+#define YATRICES_SPEED YATRICES_SPEED_ACCUMULATORS   // <- your choice goes here
+```
+
+or leave the file alone and tell CMake, which wins over that line:
+
+```bash
+cmake -S . -B build -DYATRICES_SPEED=THREADS
+```
+
+The same file has three tuning knobs, also overridable with `-D` on the compiler line: `YATRICES_THREAD_MIN` (smallest array worth splitting, 65536), `YATRICES_MAX_THREADS` (64) and `YATRICES_TILE` (side of the tiles used by `transposed`, 32).
+
+A few things to know:
+
+- every method gives the same answers up to rounding: methods 2 to 5 add numbers in a different order from method 1, so sums of floats can differ in the last digits;
+- `THREADS` does nothing for small arrays, because starting a thread costs more than adding a few thousand numbers;
+- with MSVC, `OMP_SIMD` needs `/openmp:experimental`, which CMake adds only when you choose it with `-DYATRICES_SPEED=OMP_SIMD`;
+- the C interface reports the method in use: `yt_speed_method()`.
 
 ## Using it
 
@@ -76,7 +119,7 @@ target_link_libraries(your_program PRIVATE Yatrices::Engine)
 For a quick test without CMake, compile the engine's `.cpp` files along with your own:
 
 ```bash
-g++ -std=c++20 -O2 -Icpp/include my_program.cpp cpp/src/vector.cpp cpp/src/errors.cpp -o my_program
+g++ -std=c++20 -O2 -pthread -Icpp/include my_program.cpp cpp/src/vector.cpp cpp/src/matrix.cpp cpp/src/errors.cpp -o my_program
 ```
 
 ## Everything available

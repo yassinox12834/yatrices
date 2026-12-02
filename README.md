@@ -64,6 +64,8 @@ cmake --build build
 ./build/cpp/examples/example_vector_ops
 ```
 
+The engine can run its loops in five ways, from one plain loop to several threads; you pick the one that suits your machine with one line at the top of `cpp/src/internal.hpp`, or with `-DYATRICES_SPEED=THREADS` (for example) on the CMake line. pybind11 is the default way into Python, and a plain C interface is there too if you turn on `-DYATRICES_BUILD_CAPI=ON`. Both are explained in the [C++ guide](cpp/README.md#choosing-a-speed-method) and the [Python guide](python/README.md#the-c-interface-optional).
+
 Each side has its own guide with the full list of what's available: [Python](python/README.md) and [C++](cpp/README.md). If you want to run or write tests, have a look at [TESTING.md](TESTING.md).
 
 ## Where things stand

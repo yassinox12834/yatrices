@@ -165,13 +165,59 @@ except yt.SizeMismatchError as e:
 
 `from yatricespy import *` deliberately leaves out `IndexError`, so that it can't hide Python's own one. Write `yt.IndexError` instead.
 
+## Speed method
+
+The engine's loops can run in five ways (one plain loop, unrolled, many accumulators, OpenMP SIMD, or several threads for big arrays); see [the C++ guide](../cpp/README.md#choosing-a-speed-method). pip uses the one selected at the top of `cpp/src/internal.hpp`. To choose another one without editing that file:
+
+```bash
+python -m pip install . -Ccmake.define.YATRICES_SPEED=THREADS
+```
+
+## The C interface (optional)
+
+pybind11 is the default way into Python and the one `pip` builds. Next to it, `capi/` holds a plain C interface to the engine, for C programs and for any language that can call C, Python's `ctypes` included. It is off by default; turn it on in CMake:
+
+```bash
+cmake -S . -B build -DYATRICES_BUILD_CAPI=ON
+cmake --build build
+```
+
+This builds a shared library (`libyatrices_c.so`, `libyatrices_c.dylib` or `yatrices_c.dll`). Every function is described in [`capi/capi.h`](capi/capi.h): vectors and matrices of `double` are handed out as opaque pointers, every function that can fail returns a status code, and `yt_last_error()` gives the engine's full message.
+
+```c
+#include "capi.h"
+
+double xs[] = {1, 2, 3}, ys[] = {4, 5, 6};
+yt_vec *x, *y;
+double d;
+yt_vec_from(xs, 3, &x);
+yt_vec_from(ys, 3, &y);
+if (yt_vec_dot(x, y, &d) == YT_OK) printf("%g\n", d);   /* 32 */
+yt_vec_free(x);
+yt_vec_free(y);
+```
+
+The same from Python, without pybind11:
+
+```python
+import ctypes as C
+
+lib = C.CDLL("build/python/capi/libyatrices_c.so")
+v = C.c_void_p()
+lib.yt_vec_from((C.c_double * 2)(3, -4), 2, C.byref(v))
+n = C.c_double()
+lib.yt_vec_norm2(v, C.byref(n))
+print(n.value)   # 5.0
+lib.yt_vec_free(v)
+```
+
 ## Layout
 
 ```
 python/
 ├── yatricespy/   the package users import (plus type hints, with a description of every name, for your editor)
 ├── bindings/     pybind11 code that exposes the engine as _yatricespy
-├── capi/         optional plain C interface, for ctypes (empty for now)
+├── capi/         optional plain C interface, for C and ctypes (off by default)
 ├── examples/     short scripts showing the library in use
 └── tests/        pytest tests, checked against NumPy
 ```

@@ -21,6 +21,7 @@ inline constexpr UninitialisedTag uninitialised{};
 template <typename T>
 concept Scalar = std::same_as<T, float> || std::same_as<T, double>;
 
+
 template <typename T>
 using non_deduced_t = std::type_identity_t<T>;
 
@@ -124,10 +125,10 @@ template <Scalar T>
 [[nodiscard]] Vec<T> hadamard(const Vec<T>& x, const Vec<T>& y);
 
 template <Scalar T>
-[[nodiscard]] Vec<T> cross(const Vec<T>& x, const Vec<T>& y);
+[[nodiscard]] Vec<T> cross(const Vec<T>& x, const Vec<T>& y);  
 
 template <Scalar T>
-[[nodiscard]] T angle(const Vec<T>& x, const Vec<T>& y);
+[[nodiscard]] T angle(const Vec<T>& x, const Vec<T>& y); 
 
 template <Scalar T>
 [[nodiscard]] Vec<T> project(const Vec<T>& v, const Vec<T>& onto);

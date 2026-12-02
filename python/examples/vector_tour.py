@@ -5,6 +5,9 @@ import yatricespy as yt
 
 x = yt.Vec([1, 2, 3])
 y = yt.Vec([4, 5, 6])
+
+z = yt.Vec([4.7, 5, 5])
+a = yt.Vec([5, 2.9, 3])
 print("x =", x, " y =", y)
 
 print("x + y =", x + y)
@@ -14,7 +17,7 @@ print("y / 2 =", y / 2)
 print("x . y =", x @ y)
 print("hadamard =", yt.hadamard(x, y))
 print("cross =", yt.cross(x, y))
-
+print("cross =", yt.cross(a, z))
 v = yt.Vec([3, -4])
 print("norm2 =", v.norm2(), " mean =", v.mean())
 

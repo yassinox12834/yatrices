@@ -1,4 +1,4 @@
-"""yatricespy 0.0.5: Python front end of YatricesEngine (type stub).
+"""yatricespy 0.0.6: Python front end of YatricesEngine (type stub).
 
 Using it, the NumPy way
 -----------------------
